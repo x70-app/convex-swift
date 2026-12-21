@@ -7,6 +7,36 @@
 
 import Foundation
 
+private extension KeyedDecodingContainer {
+  func convexBits(forKey key: Key) throws -> UInt64 {
+    let encoded = try decode(String.self, forKey: key)
+    guard let bytes = Data(base64Encoded: encoded), bytes.count == 8 else {
+      throw DecodingError.dataCorruptedError(
+        forKey: key, in: self, debugDescription: "Expected eight Base64-encoded bytes")
+    }
+    return bytes.reversed().reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
+  }
+
+  func convexInteger<T: FixedWidthInteger>(_ type: T.Type, forKey key: Key) throws -> T {
+    let value = Int64(bitPattern: try convexBits(forKey: key))
+    guard let result = T(exactly: value) else {
+      throw DecodingError.dataCorruptedError(
+        forKey: key, in: self, debugDescription: "Integer outside destination range")
+    }
+    return result
+  }
+
+  func convexFloat<T: BinaryFloatingPoint>(_ type: T.Type, forKey key: Key) throws -> T {
+    let value = Double(bitPattern: try convexBits(forKey: key))
+    let result = T(value)
+    guard !value.isFinite || (result.isFinite && (value == 0 || result != 0)) else {
+      throw DecodingError.dataCorruptedError(
+        forKey: key, in: self, debugDescription: "Float outside destination range")
+    }
+    return result
+  }
+}
+
 @propertyWrapper
 public struct ConvexInt<IntegerType: FixedWidthInteger>: Decodable, Equatable {
   public var wrappedValue: IntegerType
@@ -17,11 +47,7 @@ public struct ConvexInt<IntegerType: FixedWidthInteger>: Decodable, Equatable {
 
   public init(from decoder: Decoder) throws {
     let container = try decoder.container(keyedBy: ConvexTypeKey.self)
-    let b64int = try container.decode(String.self, forKey: .integer)
-    self.wrappedValue = Data(base64Encoded: b64int)!.withUnsafeBytes({
-      (rawPtr: UnsafeRawBufferPointer) in
-      return rawPtr.load(as: IntegerType.self)
-    })
+    self.wrappedValue = try container.convexInteger(IntegerType.self, forKey: .integer)
   }
 
   enum ConvexTypeKey: String, CodingKey {
@@ -39,11 +65,7 @@ public struct OptionalConvexInt<IntegerType: FixedWidthInteger>: Decodable, Equa
 
   public init(from decoder: Decoder) throws {
     if let container = try? decoder.container(keyedBy: ConvexTypeKey.self) {
-      let b64int = try container.decode(String.self, forKey: .integer)
-      self.wrappedValue = Data(base64Encoded: b64int)!.withUnsafeBytes({
-        (rawPtr: UnsafeRawBufferPointer) in
-        return rawPtr.load(as: IntegerType.self)
-      })
+      self.wrappedValue = try container.convexInteger(IntegerType.self, forKey: .integer)
     }
   }
 
@@ -63,12 +85,7 @@ public struct ConvexFloat<FloatingPointType: BinaryFloatingPoint & Decodable>: D
 
   public init(from decoder: Decoder) throws {
     if let container = try? decoder.container(keyedBy: ConvexTypeKey.self) {
-      let b64float = try container.decode(String.self, forKey: .float)
-      self.wrappedValue = Data(base64Encoded: b64float)!.withUnsafeBytes({
-        (rawPtr: UnsafeRawBufferPointer) in
-        let decoded = rawPtr.load(as: Double.self)
-        return FloatingPointType.self(decoded)
-      })
+      self.wrappedValue = try container.convexFloat(FloatingPointType.self, forKey: .float)
     } else {
       self.wrappedValue = try decoder.singleValueContainer().decode(FloatingPointType.self)
     }
@@ -91,12 +108,7 @@ public struct OptionalConvexFloat<FloatingPointType: BinaryFloatingPoint & Decod
 
   public init(from decoder: Decoder) throws {
     if let container = try? decoder.container(keyedBy: ConvexTypeKey.self) {
-      let b64float = try container.decode(String.self, forKey: .float)
-      self.wrappedValue = Data(base64Encoded: b64float)!.withUnsafeBytes({
-        (rawPtr: UnsafeRawBufferPointer) in
-        let decoded = rawPtr.load(as: Double.self)
-        return FloatingPointType.self(decoded)
-      })
+      self.wrappedValue = try container.convexFloat(FloatingPointType.self, forKey: .float)
     } else {
       if let value = try? decoder.singleValueContainer().decode(FloatingPointType.self) {
         self.wrappedValue = value

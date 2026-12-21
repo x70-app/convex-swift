@@ -9,6 +9,8 @@ def main(argv):
   if len(argv) != 2 or not VERSION_PATTERN.match(argv[1]):
     print(USAGE)
     return 1
+  if not on_main():
+    return 1
   if is_working_tree_dirty():
     print("error: cannot release with dirty working tree")
     return 1
@@ -22,7 +24,7 @@ let convexMobileVersion = "{}"
   if not commit_release(version):
     print("error: failed to commit VersionInfo.swift")
     return 1
-  if not tag_release(version):
+  if not on_main() or not tag_release(version):
     print("error: failed to tag release")
     return 1
   print("ok: release created")
@@ -39,9 +41,16 @@ let convexMobileVersion = "{}"
   print("ok: release {} published".format(version))
   return 0
 
+def on_main():
+  branch = subprocess.run('git branch --show-current', shell=True, text=True, capture_output=True)
+  if branch.returncode != 0 or branch.stdout.strip() != 'main':
+    print("error: release requires the main branch")
+    return False
+  return True
+
 def is_working_tree_dirty():
   status_result = subprocess.run('git status --porcelain', shell=True, text=True, capture_output=True)
-  return status_result.stdout.strip() != ''
+  return status_result.returncode != 0 or status_result.stdout.strip() != ''
   
 def commit_release(version):
   commit_result = subprocess.run('git commit -aem "Generated VersionInfo file for {}"'.format(version), shell=True)
@@ -60,4 +69,4 @@ def push_tag(version):
   return push_result.returncode == 0
 
 if __name__ == "__main__":
-  main(sys.argv)
+  sys.exit(main(sys.argv))
