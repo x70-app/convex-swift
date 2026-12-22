@@ -356,6 +356,43 @@ final class ConvexMobileTests: XCTestCase {
     XCTAssertNil(fakeFfiClient.authProvider)
   }
 
+  func testDiscardedClientIsFreedWhileItsAuthBridgeIsRetained() async throws {
+    try await assertDiscardedClientIsFreed { _ in }
+  }
+
+  func testLoggedOutClientIsFreedWhileItsAuthBridgeIsRetained() async throws {
+    try await assertDiscardedClientIsFreed { await $0.logout() }
+  }
+
+  /// Logs in, runs `beforeDiscard`, drops the client and requires the FFI client to be freed while its
+  /// auth bridge is still retained, as the Rust client may do after the Swift owners have gone away.
+  private func assertDiscardedClientIsFreed(
+    beforeDiscard: (ConvexMobile.ConvexClientWithAuth<String>) async -> Void
+  ) async throws {
+    // Queued auth operations hold the FFI client until they finish, so wait for its deinit instead of
+    // checking a weak reference right away.
+    let freed = expectation(description: "The auth bridge must not own the FFI client's runtime")
+    let authProvider = FakeAuthProvider()
+    var ffiClient: FakeMobileConvexClient? = DeinitReportingMobileConvexClient(freed: freed)
+    var client: ConvexMobile.ConvexClientWithAuth<String>? = ConvexMobile.ConvexClientWithAuth(
+      ffiClient: try XCTUnwrap(ffiClient), authProvider: authProvider)
+    weak var weakClient = client
+
+    let result = await client!.login()
+    XCTAssertEqual(try result.get(), FakeAuthProvider.CREDENTIALS)
+    let retainedBridge = try XCTUnwrap(ffiClient?.authProvider)
+    await beforeDiscard(client!)
+
+    client = nil
+    ffiClient = nil
+
+    await fulfillment(of: [freed], timeout: 5)
+    XCTAssertNil(weakClient, "The auth bridge must not retain the Swift client")
+    // The provider still has the handler; a push after the client is gone is ignored.
+    authProvider.simulateTokenRefresh(newToken: "late_token")
+    withExtendedLifetime(retainedBridge) {}
+  }
+
   func testLoginUpdatesAuthState() async throws {
     let expectation = self.expectation(description: "authState")
     var credentials: String?
@@ -647,6 +684,20 @@ class FakeMobileConvexClient: UniFFI.MobileConvexClientProtocol {
     return FakeSubscriptionHandle(client: self)
   }
 
+}
+
+/// Fulfills `freed` when the last reference to this FFI client is released.
+private final class DeinitReportingMobileConvexClient: FakeMobileConvexClient {
+  private let freed: XCTestExpectation
+
+  init(freed: XCTestExpectation) {
+    self.freed = freed
+    super.init()
+  }
+
+  deinit {
+    freed.fulfill()
+  }
 }
 
 class FakeAuthProvider: AuthProvider {
